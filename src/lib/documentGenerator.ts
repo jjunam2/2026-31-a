@@ -1,5 +1,5 @@
-import { ApplicationRecord, DocType } from '../types/app';
 import { formatKoreanDate } from '../shared/academicCalendar';
+import { DocType, FieldtripResponse } from '../types/app';
 
 export const DOC_TYPE_LABELS: Record<DocType, { title: string; subtitle: string }> = {
   application: {
@@ -16,21 +16,6 @@ export const DOC_TYPE_LABELS: Record<DocType, { title: string; subtitle: string 
   },
 };
 
-export function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('파일을 읽을 수 없습니다.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('파일 읽기 중 오류가 발생했습니다.'));
-    reader.readAsDataURL(file);
-  });
-}
-
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -40,12 +25,9 @@ function escapeHtml(input: string): string {
 }
 
 export function buildPrefilledDocHtml(
-  app: ApplicationRecord,
-  docType: DocType,
-  priorUsedDays: number
+  response: FieldtripResponse,
+  docType: DocType
 ): string {
-  const pii = app.piiDecrypted || app.piiMasked;
-  const studentIdCode = `31${String(app.studentNumber).padStart(2, '0')}`;
   const docTitle =
     docType === 'application'
       ? '교외체험학습 신청서'
@@ -53,58 +35,63 @@ export function buildPrefilledDocHtml(
       ? '교외체험학습 서약서'
       : '교외체험학습 보고서';
 
-  const startKo = formatKoreanDate(app.startDate);
-  const endKo = formatKoreanDate(app.endDate);
-  const cumulativeTotal = priorUsedDays + app.days;
+  const startKo = formatKoreanDate(response.startDate);
+  const endKo = formatKoreanDate(response.endDate);
+
+  const periodRows = response.periods
+    .map(
+      (p) =>
+        `<li>${p.sheetNumber}번 신청서: ${escapeHtml(
+          formatKoreanDate(p.startDate)
+        )} ~ ${escapeHtml(formatKoreanDate(p.endDate))} (주말 제외 ${p.days}일)</li>`
+    )
+    .join('');
 
   return `<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="UTF-8" />
-<title>${escapeHtml(docTitle)} - ${escapeHtml(app.studentName)}</title>
+<title>${escapeHtml(docTitle)} - ${escapeHtml(response.aliasName)}</title>
 <style>
   body { font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; margin: 32px; color: #111; line-height: 1.6; }
   h1 { text-align: center; font-size: 20pt; margin-bottom: 6px; letter-spacing: 2px; }
   .sub { text-align: center; font-size: 10pt; color: #555; margin-bottom: 24px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
   th, td { border: 1px solid #333; padding: 8px 10px; font-size: 10.5pt; text-align: left; }
-  th { background: #f3f4f6; width: 22%; font-weight: 600; text-align: center; }
+  th { background: #f3f4f6; width: 24%; font-weight: 600; text-align: center; }
   .sign { margin-top: 32px; text-align: right; font-size: 11pt; }
-  .box { min-height: 110px; vertical-align: top; }
+  .box { min-height: 100px; vertical-align: top; }
+  ul { margin: 4px 0; padding-left: 18px; }
 </style>
 </head>
 <body>
   <h1>${escapeHtml(docTitle)}</h1>
-  <div class="sub">덕신고등학교 3학년 1반 · 학번 ${studentIdCode} · 신청서 ${app.sheetNumber}/${app.totalSheetsInBatch}</div>
+  <div class="sub">덕신고등학교 3학년 1반 · 신청서 매수 ${response.sheetCount}장</div>
 
   <table>
     <tr>
-      <th>학년 / 반 / 번호</th>
-      <td>3학년 1반 ${app.studentNumber}번</td>
-      <th>성명</th>
-      <td>${escapeHtml(app.studentName)}</td>
+      <th>별칭 / 번호</th>
+      <td>${escapeHtml(response.aliasName)}${
+        response.studentNumber ? ` (${response.studentNumber}번)` : ''
+      }</td>
+      <th>총 신청 일수</th>
+      <td>주말 제외 <strong>${response.totalDays}일</strong></td>
     </tr>
     <tr>
-      <th>학생 연락처</th>
-      <td>${escapeHtml(pii.studentPhone)}</td>
-      <th>보호자 (${escapeHtml(pii.emergencyRelation)})</th>
-      <td>${escapeHtml(pii.parentName)} / ${escapeHtml(pii.parentPhone)}</td>
+      <th>전체 기간</th>
+      <td colspan="3"><strong>${escapeHtml(startKo)} ~ ${escapeHtml(endKo)}</strong></td>
     </tr>
     <tr>
-      <th>체험학습 기간</th>
-      <td colspan="3"><strong>${escapeHtml(startKo)} ~ ${escapeHtml(endKo)}</strong> (주말 제외 <strong>${app.days}일</strong>)</td>
-    </tr>
-    <tr>
-      <th>누적 일수 현황</th>
-      <td colspan="3">기존 사용 ${priorUsedDays}일 + 금회 신청 ${app.days}일 = 총 ${cumulativeTotal}일 (연간 한도 19일 중 잔여 ${Math.max(0, 19 - cumulativeTotal)}일)</td>
+      <th>신청서별 일정</th>
+      <td colspan="3"><ul>${periodRows}</ul></td>
     </tr>
     <tr>
       <th>체험학습 장소</th>
-      <td colspan="3">${escapeHtml(pii.destination)}</td>
+      <td colspan="3">${escapeHtml(response.destination)}</td>
     </tr>
     <tr>
-      <th>목적 및 계획</th>
-      <td colspan="3" class="box">${escapeHtml(pii.purpose)}</td>
+      <th>목적 및 활동 계획</th>
+      <td colspan="3" class="box">${escapeHtml(response.planSummary)}</td>
     </tr>
     ${
       docType === 'pledge'
@@ -113,7 +100,7 @@ export function buildPrefilledDocHtml(
     }
     ${
       docType === 'report'
-        ? `<tr><th>체험학습 소감 및 결과</th><td colspan="3" class="box">（체험학습 종료 후 구체적인 활동 내용 및 느낀 점을 작성해 주세요）</td></tr>`
+        ? `<tr><th>체험학습 결과 및 소감</th><td colspan="3" class="box">（체험학습 종료 후 활동 내용 및 느낀 점을 작성해 주세요）</td></tr>`
         : ''
     }
   </table>
@@ -121,7 +108,7 @@ export function buildPrefilledDocHtml(
   <div class="sign">
     <p>위와 같이 ${escapeHtml(docTitle)}를 제출합니다.</p>
     <p style="margin-top: 18px;">2026년 &nbsp;&nbsp;&nbsp;월 &nbsp;&nbsp;&nbsp;일</p>
-    <p style="margin-top: 12px;">학생: ${escapeHtml(app.studentName)} (인) &nbsp;&nbsp;&nbsp;&nbsp; 보호자: ${escapeHtml(pii.parentName)} (인)</p>
+    <p style="margin-top: 12px;">신청자: ${escapeHtml(response.aliasName)} (인) &nbsp;&nbsp;&nbsp;&nbsp; 보호자: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; (인)</p>
     <p style="margin-top: 18px;"><strong>덕신고등학교장 귀하</strong></p>
   </div>
 </body>
@@ -129,17 +116,16 @@ export function buildPrefilledDocHtml(
 }
 
 export function downloadPrefilledWordDoc(
-  app: ApplicationRecord,
-  docType: DocType,
-  priorUsedDays: number
+  response: FieldtripResponse,
+  docType: DocType
 ): void {
-  const html = buildPrefilledDocHtml(app, docType, priorUsedDays);
+  const html = buildPrefilledDocHtml(response, docType);
   const blob = new Blob(['\ufeff', html], { type: 'application/msword;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const label = DOC_TYPE_LABELS[docType].title;
   a.href = url;
-  a.download = `31${String(app.studentNumber).padStart(2, '0')}_${app.studentName}_${label}_${app.startDate}_${app.endDate}.doc`;
+  a.download = `${response.aliasName}_${label}_${response.startDate}_${response.endDate}.doc`;
   document.body.appendChild(a);
   a.click();
   a.remove();
