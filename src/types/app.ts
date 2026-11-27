@@ -3,12 +3,18 @@ import { CalculatedFormPeriod } from '../shared/academicCalendar';
 export type DocType = 'application' | 'pledge' | 'report';
 export type ResponseStatus = 'pending' | 'approved' | 'rejected';
 
-export interface AllowanceInfo {
-  studentNumber: number;
+export interface StudentSessionInfo {
+  number: number;
+  name: string;
+  round1: number;
+  round2: number;
+  round3: number;
+  round4: number;
   baseUsedDays: number;
   submittedDays: number;
   activeUsedDays: number;
   remainingDays: number;
+  mustChangePin: boolean;
 }
 
 export interface FieldtripResponse {
@@ -42,6 +48,9 @@ export interface TeacherStudentRow {
   approvedDays: number;
   activeUsedDays: number;
   remainingDays: number;
+  hasCustomPin: boolean;
+  mustChangePin: boolean;
+  pinUpdatedAt: string | null;
 }
 
 export interface DateAttendanceGroup {

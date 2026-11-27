@@ -11,6 +11,7 @@ export interface Env {
   DB?: D1Database;
   TEACHER_PASSWORD?: string;
   SESSION_SECRET?: string;
+  STUDENT_INIT_PASSCODE?: string;
 }
 
 interface TeacherSessionPayload {
@@ -18,8 +19,9 @@ interface TeacherSessionPayload {
   exp: number;
 }
 
-interface StudentOwnerPayload {
-  ownerToken: string;
+interface StudentSessionPayload {
+  role: 'student';
+  studentNumber: number;
   exp: number;
 }
 
@@ -31,6 +33,13 @@ interface StudentRow {
   round3_days: number;
   round4_days: number;
   base_used_days: number;
+}
+
+interface StudentAuthRow {
+  student_number: number;
+  pin_hash: string;
+  must_change_pin: number;
+  updated_at: string;
 }
 
 interface ResponseRow {
@@ -54,8 +63,9 @@ interface ResponseRow {
 }
 
 const TEACHER_COOKIE = 'teacher_session';
-const STUDENT_COOKIE = 'student_owner';
+const STUDENT_COOKIE = 'student_session';
 const ALLOWED_DOCS = new Set(['application', 'pledge', 'report']);
+const WEAK_PINS = new Set(['000000', '111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888', '999999', '123456', '654321', '112800']);
 
 function jsonResponse(
   data: unknown,
@@ -103,6 +113,20 @@ function buildCookieHeader(
   return parts.join('; ');
 }
 
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function fromHex(hex: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -111,10 +135,11 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function fromBase64Url(input: string): Uint8Array {
-  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+function fromBase64Url(input: string): Uint8Array<ArrayBuffer> {
+  const padded =
+    input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
   const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
@@ -139,12 +164,55 @@ async function constantTimePasswordMatch(input: string, secret: string): Promise
   return constantTimeEqual(new Uint8Array(hashA), new Uint8Array(hashB));
 }
 
-function getSigningSecret(env: Env): string | null {
+async function hashPin(pin: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(pin),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `${toHex(salt)}:${toHex(new Uint8Array(bits))}`;
+}
+
+async function verifyPin(pin: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex || saltHex.length !== 32 || hashHex.length !== 64) return false;
+  const salt = fromHex(saltHex);
+  const expected = fromHex(hashHex);
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(pin),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return constantTimeEqual(new Uint8Array(bits), expected);
+}
+
+function getSigningSecret(env: Env): string {
   const explicit = env.SESSION_SECRET?.trim();
   if (explicit) return explicit;
   const teacherPw = env.TEACHER_PASSWORD?.trim();
   if (teacherPw) return `derived_session_key:${teacherPw}`;
-  return null;
+  return 'classroom_session_signing_default';
+}
+
+function getInitialStudentPasscode(env: Env): string {
+  return env.STUDENT_INIT_PASSCODE?.trim() || '1128';
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
@@ -166,9 +234,9 @@ async function signPayload(payload: unknown, secret: string): Promise<string> {
 
 async function verifyPayload<T extends { exp: number }>(
   token: string | undefined,
-  secret: string | null
+  secret: string
 ): Promise<T | null> {
-  if (!token || !secret) return null;
+  if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [body, sigStr] = parts;
@@ -188,17 +256,67 @@ async function verifyPayload<T extends { exp: number }>(
 }
 
 async function getTeacherAuth(request: Request, env: Env): Promise<boolean> {
+  if (!env.TEACHER_PASSWORD?.trim()) return false;
   const cookies = parseCookies(request);
-  const secret = getSigningSecret(env);
-  const payload = await verifyPayload<TeacherSessionPayload>(cookies[TEACHER_COOKIE], secret);
+  const payload = await verifyPayload<TeacherSessionPayload>(
+    cookies[TEACHER_COOKIE],
+    getSigningSecret(env)
+  );
   return payload?.role === 'teacher';
 }
 
-async function getStudentOwnerToken(request: Request, env: Env): Promise<string | null> {
+async function getStudentSession(
+  request: Request,
+  env: Env
+): Promise<StudentSessionPayload | null> {
   const cookies = parseCookies(request);
-  const secret = getSigningSecret(env) || 'public_owner_cookie_fallback';
-  const payload = await verifyPayload<StudentOwnerPayload>(cookies[STUDENT_COOKIE], secret);
-  return payload?.ownerToken || null;
+  const payload = await verifyPayload<StudentSessionPayload>(
+    cookies[STUDENT_COOKIE],
+    getSigningSecret(env)
+  );
+  if (payload?.role !== 'student' || !Number.isInteger(payload.studentNumber)) {
+    return null;
+  }
+  return payload;
+}
+
+async function buildStudentSessionInfo(db: D1Database, studentNumber: number) {
+  const student = await db
+    .prepare('SELECT * FROM students WHERE student_number = ?')
+    .bind(studentNumber)
+    .first<StudentRow>();
+  if (!student) return null;
+
+  const authRow = await db
+    .prepare('SELECT * FROM student_auth WHERE student_number = ?')
+    .bind(studentNumber)
+    .first<StudentAuthRow>();
+
+  const sumRes = await db
+    .prepare(
+      "SELECT COALESCE(SUM(total_days), 0) AS sum_days FROM fieldtrip_responses WHERE student_number = ? AND status != 'rejected'"
+    )
+    .bind(studentNumber)
+    .first<{ sum_days: number }>();
+
+  const submittedDays = sumRes?.sum_days || 0;
+  const activeUsedDays = student.base_used_days + submittedDays;
+  const remainingDays = Math.max(0, MAX_EXPERIENTIAL_DAYS - activeUsedDays);
+  const mustChangePin = authRow ? authRow.must_change_pin === 1 : true;
+
+  return {
+    number: student.student_number,
+    name: student.student_name,
+    round1: student.round1_days,
+    round2: student.round2_days,
+    round3: student.round3_days,
+    round4: student.round4_days,
+    baseUsedDays: student.base_used_days,
+    submittedDays,
+    activeUsedDays,
+    remainingDays,
+    mustChangePin,
+  };
 }
 
 function formatResponseRow(row: ResponseRow) {
@@ -228,7 +346,7 @@ function mapDbError(err: unknown): Response {
     return jsonResponse(
       {
         error:
-          'D1 데이터베이스 테이블이 아직 생성되지 않았습니다. Cloudflare D1 Console에서 setup.sql을 먼저 실행해 주세요.',
+          'D1 데이터베이스 테이블이 준비되지 않았습니다. Cloudflare D1 Console에서 최신 setup.sql을 먼저 실행해 주세요.',
       },
       503
     );
@@ -245,7 +363,6 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
-    // Health check with real D1 connectivity verification
     if (pathname === '/api/health' && request.method === 'GET') {
       if (!env.DB) {
         return jsonResponse(
@@ -261,7 +378,6 @@ export default {
       }
     }
 
-    // Public calendar rules (no private student data)
     if (pathname === '/api/calendar/overview' && request.method === 'GET') {
       return jsonResponse({
         maxDays: MAX_EXPERIENTIAL_DAYS,
@@ -270,51 +386,192 @@ export default {
       });
     }
 
-    // Numeric-only allowance check for a chosen student number (no names or other students' responses)
-    if (pathname === '/api/allowance' && request.method === 'GET') {
+    // Check current student session
+    if (pathname === '/api/student/session' && request.method === 'GET') {
       if (!env.DB) {
         return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
       }
-      const num = Number(url.searchParams.get('studentNumber'));
-      if (!Number.isInteger(num) || num < 1 || num > 25) {
-        return jsonResponse({ error: '올바른 학생 번호(1~25)를 선택해 주세요.' }, 400);
+      const sess = await getStudentSession(request, env);
+      if (!sess) {
+        return jsonResponse({ authenticated: false, student: null });
       }
       try {
-        const student = await env.DB.prepare(
-          'SELECT student_number, base_used_days FROM students WHERE student_number = ?'
-        )
-          .bind(num)
-          .first<{ student_number: number; base_used_days: number }>();
-        if (!student) {
-          return jsonResponse({ error: '학생 기초 데이터를 찾을 수 없습니다.' }, 404);
+        const studentInfo = await buildStudentSessionInfo(env.DB, sess.studentNumber);
+        if (!studentInfo) {
+          return jsonResponse({ authenticated: false, student: null });
         }
-
-        const activeSum = await env.DB.prepare(
-          "SELECT COALESCE(SUM(total_days), 0) AS sum_days FROM fieldtrip_responses WHERE student_number = ? AND status != 'rejected'"
-        )
-          .bind(num)
-          .first<{ sum_days: number }>();
-
-        const activeUsedDays = student.base_used_days + (activeSum?.sum_days || 0);
-        const remainingDays = Math.max(0, MAX_EXPERIENTIAL_DAYS - activeUsedDays);
-
-        return jsonResponse({
-          studentNumber: num,
-          baseUsedDays: student.base_used_days,
-          submittedDays: activeSum?.sum_days || 0,
-          activeUsedDays,
-          remainingDays,
-        });
+        return jsonResponse({ authenticated: true, student: studentInfo });
       } catch (err) {
         return mapDbError(err);
       }
     }
 
-    // Student submits one response (with alias instead of real PII)
+    // Student login by selecting student number (1~25) + password
+    if (pathname === '/api/student/login' && request.method === 'POST') {
+      if (!env.DB) {
+        return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
+      }
+      let body: { studentNumber?: unknown; password?: unknown };
+      try {
+        body = (await request.json()) as { studentNumber?: unknown; password?: unknown };
+      } catch {
+        return jsonResponse({ error: '잘못된 요청입니다.' }, 400);
+      }
+
+      const studentNumber = Number(body.studentNumber);
+      const password = String(body.password ?? '').trim();
+
+      if (!Number.isInteger(studentNumber) || studentNumber < 1 || studentNumber > 25) {
+        return jsonResponse({ error: '학급 번호(1번~25번)를 선택해 주세요.' }, 400);
+      }
+      if (!password) {
+        return jsonResponse({ error: '비밀번호를 입력해 주세요.' }, 400);
+      }
+
+      try {
+        const student = await env.DB.prepare(
+          'SELECT student_number FROM students WHERE student_number = ?'
+        )
+          .bind(studentNumber)
+          .first<{ student_number: number }>();
+
+        if (!student) {
+          return jsonResponse(
+            { error: '학생 기초 명단을 찾을 수 없습니다. setup.sql을 확인해 주세요.' },
+            404
+          );
+        }
+
+        const authRow = await env.DB.prepare(
+          'SELECT * FROM student_auth WHERE student_number = ?'
+        )
+          .bind(studentNumber)
+          .first<StudentAuthRow>();
+
+        let valid = false;
+        if (authRow && authRow.pin_hash) {
+          valid = await verifyPin(password, authRow.pin_hash);
+        } else {
+          valid = await constantTimePasswordMatch(password, getInitialStudentPasscode(env));
+        }
+
+        if (!valid) {
+          return jsonResponse(
+            { error: '선택한 번호의 비밀번호가 일치하지 않습니다.' },
+            401
+          );
+        }
+
+        const studentInfo = await buildStudentSessionInfo(env.DB, studentNumber);
+        const token = await signPayload(
+          {
+            role: 'student',
+            studentNumber,
+            exp: Date.now() + 1000 * 60 * 60 * 12,
+          },
+          getSigningSecret(env)
+        );
+
+        return jsonResponse(
+          {
+            ok: true,
+            authenticated: true,
+            student: studentInfo,
+          },
+          200,
+          { 'Set-Cookie': buildCookieHeader(STUDENT_COOKIE, token, request, 60 * 60 * 12) }
+        );
+      } catch (err) {
+        return mapDbError(err);
+      }
+    }
+
+    // Student sets or changes their 6-digit PIN
+    if (pathname === '/api/student/change-pin' && request.method === 'POST') {
+      if (!env.DB) {
+        return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
+      }
+      const sess = await getStudentSession(request, env);
+      if (!sess) {
+        return jsonResponse({ error: '학생 번호로 먼저 로그인해 주세요.' }, 401);
+      }
+
+      let body: { newPin?: unknown; currentPin?: unknown };
+      try {
+        body = (await request.json()) as { newPin?: unknown; currentPin?: unknown };
+      } catch {
+        return jsonResponse({ error: '잘못된 요청입니다.' }, 400);
+      }
+
+      const newPin = String(body.newPin ?? '').trim();
+      const currentPin = String(body.currentPin ?? '').trim();
+
+      if (!/^\d{6}$/.test(newPin)) {
+        return jsonResponse(
+          { error: '새 비밀번호는 반드시 숫자 6자리로 입력해 주세요.' },
+          400
+        );
+      }
+      if (WEAK_PINS.has(newPin)) {
+        return jsonResponse(
+          { error: '보안을 위해 123456, 000000 등 단순한 6자리 숫자는 사용할 수 없습니다.' },
+          400
+        );
+      }
+
+      try {
+        const authRow = await env.DB.prepare(
+          'SELECT * FROM student_auth WHERE student_number = ?'
+        )
+          .bind(sess.studentNumber)
+          .first<StudentAuthRow>();
+
+        const mustChange = authRow ? authRow.must_change_pin === 1 : true;
+        if (!mustChange && authRow?.pin_hash) {
+          if (!currentPin) {
+            return jsonResponse({ error: '현재 비밀번호를 입력해 주세요.' }, 400);
+          }
+          const ok = await verifyPin(currentPin, authRow.pin_hash);
+          if (!ok) {
+            return jsonResponse({ error: '현재 비밀번호가 일치하지 않습니다.' }, 401);
+          }
+        }
+
+        const hashed = await hashPin(newPin);
+        await env.DB.prepare(
+          "INSERT INTO student_auth (student_number, pin_hash, must_change_pin, updated_at) VALUES (?, ?, 0, datetime('now')) ON CONFLICT(student_number) DO UPDATE SET pin_hash = excluded.pin_hash, must_change_pin = 0, updated_at = datetime('now')"
+        )
+          .bind(sess.studentNumber, hashed)
+          .run();
+
+        const studentInfo = await buildStudentSessionInfo(env.DB, sess.studentNumber);
+        return jsonResponse({ ok: true, student: studentInfo });
+      } catch (err) {
+        return mapDbError(err);
+      }
+    }
+
+    if (pathname === '/api/student/logout' && request.method === 'POST') {
+      return jsonResponse(
+        { ok: true, authenticated: false },
+        200,
+        { 'Set-Cookie': buildCookieHeader(STUDENT_COOKIE, '', request, 0) }
+      );
+    }
+
+    // Authenticated student submits one experiential learning response
     if (pathname === '/api/responses' && request.method === 'POST') {
       if (!env.DB) {
         return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
       }
+      const sess = await getStudentSession(request, env);
+      if (!sess) {
+        return jsonResponse(
+          { error: '학생 번호를 선택하고 로그인한 뒤 신청서를 제출해 주세요.' },
+          401
+        );
+      }
+
       let body: Record<string, unknown>;
       try {
         body = (await request.json()) as Record<string, unknown>;
@@ -323,11 +580,6 @@ export default {
       }
 
       const aliasName = String(body.aliasName ?? '').trim();
-      const rawStudentNum = body.studentNumber;
-      const studentNumber =
-        rawStudentNum === null || rawStudentNum === undefined || rawStudentNum === ''
-          ? null
-          : Number(rawStudentNum);
       const selectedDatesInput = Array.isArray(body.selectedDates) ? body.selectedDates : [];
       const bridgeWeekends = Boolean(body.bridgeWeekends);
       const destination = String(body.destination ?? '').trim();
@@ -336,12 +588,6 @@ export default {
 
       if (aliasName.length < 2 || aliasName.length > 30) {
         return jsonResponse({ error: '가상 별칭은 2자 이상 30자 이하로 입력해 주세요.' }, 400);
-      }
-      if (
-        studentNumber !== null &&
-        (!Number.isInteger(studentNumber) || studentNumber < 1 || studentNumber > 25)
-      ) {
-        return jsonResponse({ error: '학생 번호는 1번부터 25번 사이여야 합니다.' }, 400);
       }
       if (destination.length < 2 || destination.length > 80) {
         return jsonResponse({ error: '체험학습 장소는 2자 이상 80자 이하로 입력해 주세요.' }, 400);
@@ -386,58 +632,28 @@ export default {
       );
 
       try {
-        if (studentNumber !== null) {
-          const stu = await env.DB.prepare(
-            'SELECT base_used_days FROM students WHERE student_number = ?'
-          )
-            .bind(studentNumber)
-            .first<{ base_used_days: number }>();
-          if (!stu) {
-            return jsonResponse({ error: '해당 학생 번호가 등록되어 있지 않습니다.' }, 404);
-          }
-
-          const existingSum = await env.DB.prepare(
-            "SELECT COALESCE(SUM(total_days), 0) AS sum_days FROM fieldtrip_responses WHERE student_number = ? AND status != 'rejected'"
-          )
-            .bind(studentNumber)
-            .first<{ sum_days: number }>();
-
-          const remaining =
-            MAX_EXPERIENTIAL_DAYS - stu.base_used_days - (existingSum?.sum_days || 0);
-          if (cleanDates.length > remaining) {
-            return jsonResponse(
-              {
-                error: `${studentNumber}번의 잔여 신청 가능 일수(${Math.max(
-                  0,
-                  remaining
-                )}일)를 초과했습니다.`,
-              },
-              400
-            );
-          }
+        const studentInfo = await buildStudentSessionInfo(env.DB, sess.studentNumber);
+        if (!studentInfo) {
+          return jsonResponse({ error: '학생 정보를 찾을 수 없습니다.' }, 404);
         }
-
-        let ownerToken = await getStudentOwnerToken(request, env);
-        let setCookieHeader: string | undefined;
-        if (!ownerToken) {
-          ownerToken = crypto.randomUUID();
-          const secret = getSigningSecret(env) || 'public_owner_cookie_fallback';
-          const signed = await signPayload(
-            { ownerToken, exp: Date.now() + 1000 * 60 * 60 * 24 * 30 },
-            secret
+        if (studentInfo.mustChangePin) {
+          return jsonResponse(
+            { error: '본인의 6자리 비밀번호를 먼저 설정한 뒤 제출할 수 있습니다.' },
+            403
           );
-          setCookieHeader = buildCookieHeader(
-            STUDENT_COOKIE,
-            signed,
-            request,
-            60 * 60 * 24 * 30
+        }
+        if (cleanDates.length > studentInfo.remainingDays) {
+          return jsonResponse(
+            {
+              error: `잔여 신청 가능 일수(${studentInfo.remainingDays}일)를 초과했습니다.`,
+            },
+            400
           );
         }
 
+        const ownerToken = `stu_${sess.studentNumber}`;
         const startDate = periods[0].startDate;
         const endDate = periods[periods.length - 1].endDate;
-        const totalDays = cleanDates.length;
-        const sheetCount = periods.length;
 
         const result = await env.DB.prepare(
           'INSERT INTO fieldtrip_responses (owner_token, alias_name, student_number, start_date, end_date, total_days, sheet_count, selected_dates_json, periods_json, destination, plan_summary, docs_checked_json, status, teacher_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -445,11 +661,11 @@ export default {
           .bind(
             ownerToken,
             aliasName,
-            studentNumber,
+            sess.studentNumber,
             startDate,
             endDate,
-            totalDays,
-            sheetCount,
+            cleanDates.length,
+            periods.length,
             JSON.stringify(cleanDates),
             JSON.stringify(periods),
             destination,
@@ -469,34 +685,33 @@ export default {
           .bind(insertedId)
           .first<ResponseRow>();
 
-        if (!saved) {
-          return jsonResponse({ error: '저장된 응답을 조회하지 못했습니다.' }, 500);
-        }
-
+        const updatedStudent = await buildStudentSessionInfo(env.DB, sess.studentNumber);
         return jsonResponse(
-          { response: formatResponseRow(saved) },
-          201,
-          setCookieHeader ? { 'Set-Cookie': setCookieHeader } : undefined
+          {
+            response: saved ? formatResponseRow(saved) : null,
+            student: updatedStudent,
+          },
+          201
         );
       } catch (err) {
         return mapDbError(err);
       }
     }
 
-    // Student reads ONLY their own responses (never other students' responses)
+    // Student reads ONLY their own submitted responses
     if (pathname === '/api/responses/mine' && request.method === 'GET') {
       if (!env.DB) {
         return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
       }
-      const ownerToken = await getStudentOwnerToken(request, env);
-      if (!ownerToken) {
+      const sess = await getStudentSession(request, env);
+      if (!sess) {
         return jsonResponse({ responses: [] });
       }
       try {
         const { results } = await env.DB.prepare(
-          'SELECT * FROM fieldtrip_responses WHERE owner_token = ? ORDER BY created_at DESC'
+          'SELECT * FROM fieldtrip_responses WHERE student_number = ? ORDER BY created_at DESC'
         )
-          .bind(ownerToken)
+          .bind(sess.studentNumber)
           .all<ResponseRow>();
         return jsonResponse({ responses: (results || []).map(formatResponseRow) });
       } catch (err) {
@@ -504,7 +719,7 @@ export default {
       }
     }
 
-    // Delete response (only owner when pending, or authenticated teacher)
+    // Delete response (owning student when pending, or authenticated teacher)
     const deleteMatch = pathname.match(/^\/api\/responses\/(\d+)$/);
     if (deleteMatch && request.method === 'DELETE') {
       if (!env.DB) {
@@ -512,7 +727,7 @@ export default {
       }
       const id = Number(deleteMatch[1]);
       const isTeacher = await getTeacherAuth(request, env);
-      const ownerToken = await getStudentOwnerToken(request, env);
+      const studentSess = await getStudentSession(request, env);
 
       try {
         const existing = await env.DB.prepare('SELECT * FROM fieldtrip_responses WHERE id = ?')
@@ -523,7 +738,7 @@ export default {
         }
 
         if (!isTeacher) {
-          if (!ownerToken || existing.owner_token !== ownerToken) {
+          if (!studentSess || existing.student_number !== studentSess.studentNumber) {
             return jsonResponse({ error: '본인이 제출한 응답만 삭제할 수 있습니다.' }, 403);
           }
           if (existing.status === 'approved') {
@@ -532,7 +747,10 @@ export default {
         }
 
         await env.DB.prepare('DELETE FROM fieldtrip_responses WHERE id = ?').bind(id).run();
-        return jsonResponse({ ok: true });
+        const updatedStudent = studentSess
+          ? await buildStudentSessionInfo(env.DB, studentSess.studentNumber)
+          : null;
+        return jsonResponse({ ok: true, student: updatedStudent });
       } catch (err) {
         return mapDbError(err);
       }
@@ -574,10 +792,9 @@ export default {
         return jsonResponse({ error: '교사 비밀번호가 일치하지 않습니다.' }, 401);
       }
 
-      const signingSecret = getSigningSecret(env)!;
       const token = await signPayload(
         { role: 'teacher', exp: Date.now() + 1000 * 60 * 60 * 12 },
-        signingSecret
+        getSigningSecret(env)
       );
 
       return jsonResponse(
@@ -587,7 +804,6 @@ export default {
       );
     }
 
-    // Teacher logout (clears protected cookie)
     if (pathname === '/api/teacher/logout' && request.method === 'POST') {
       return jsonResponse(
         { ok: true, authenticated: false },
@@ -596,7 +812,7 @@ export default {
       );
     }
 
-    // Teacher fetches all student responses + class roster from D1
+    // Teacher fetches all student responses + class roster + PIN status from D1
     if (pathname === '/api/teacher/responses' && request.method === 'GET') {
       const isTeacher = await getTeacherAuth(request, env);
       if (!isTeacher) {
@@ -607,12 +823,18 @@ export default {
       }
 
       try {
-        const [studentsRes, responsesRes] = await Promise.all([
+        const [studentsRes, authRes, responsesRes] = await Promise.all([
           env.DB.prepare('SELECT * FROM students ORDER BY student_number ASC').all<StudentRow>(),
+          env.DB.prepare('SELECT * FROM student_auth').all<StudentAuthRow>(),
           env.DB.prepare(
             'SELECT * FROM fieldtrip_responses ORDER BY created_at DESC'
           ).all<ResponseRow>(),
         ]);
+
+        const authMap = new Map<number, StudentAuthRow>();
+        for (const row of authRes.results || []) {
+          authMap.set(row.student_number, row);
+        }
 
         const rawResponses = responsesRes.results || [];
         const formattedResponses = rawResponses.map(formatResponseRow);
@@ -628,6 +850,8 @@ export default {
             .filter((r) => r.status === 'approved')
             .reduce((sum, r) => sum + r.totalDays, 0);
           const activeUsedDays = s.base_used_days + pendingDays + approvedDays;
+          const authInfo = authMap.get(s.student_number);
+
           return {
             number: s.student_number,
             name: s.student_name,
@@ -640,6 +864,9 @@ export default {
             approvedDays,
             activeUsedDays,
             remainingDays: Math.max(0, MAX_EXPERIENTIAL_DAYS - activeUsedDays),
+            hasCustomPin: Boolean(authInfo && authInfo.pin_hash),
+            mustChangePin: authInfo ? authInfo.must_change_pin === 1 : true,
+            pinUpdatedAt: authInfo?.updated_at || null,
           };
         });
 
@@ -733,6 +960,74 @@ export default {
           .first<ResponseRow>();
 
         return jsonResponse({ response: updated ? formatResponseRow(updated) : null });
+      } catch (err) {
+        return mapDbError(err);
+      }
+    }
+
+    // Teacher resets a student's password (either back to initial passcode or to a custom 4~6 digit temp PIN)
+    const pinResetMatch = pathname.match(/^\/api\/teacher\/students\/(\d+)\/reset-pin$/);
+    if (pinResetMatch && request.method === 'POST') {
+      const isTeacher = await getTeacherAuth(request, env);
+      if (!isTeacher) {
+        return jsonResponse({ error: '교사 권한이 필요합니다.' }, 401);
+      }
+      if (!env.DB) {
+        return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
+      }
+
+      const studentNumber = Number(pinResetMatch[1]);
+      if (!Number.isInteger(studentNumber) || studentNumber < 1 || studentNumber > 25) {
+        return jsonResponse({ error: '올바른 학생 번호가 아닙니다.' }, 400);
+      }
+
+      let tempPin = '';
+      try {
+        const body = (await request.json()) as { tempPin?: unknown };
+        tempPin = String(body?.tempPin ?? '').trim();
+      } catch {
+        tempPin = '';
+      }
+
+      if (tempPin && !/^\d{4,6}$/.test(tempPin)) {
+        return jsonResponse(
+          { error: '임시 비밀번호는 숫자 4~6자리로 입력하거나 비워 두세요(초기값 복원).' },
+          400
+        );
+      }
+
+      try {
+        const hashed = tempPin ? await hashPin(tempPin) : '';
+        await env.DB.prepare(
+          "INSERT INTO student_auth (student_number, pin_hash, must_change_pin, updated_at) VALUES (?, ?, 1, datetime('now')) ON CONFLICT(student_number) DO UPDATE SET pin_hash = excluded.pin_hash, must_change_pin = 1, updated_at = datetime('now')"
+        )
+          .bind(studentNumber, hashed)
+          .run();
+
+        return jsonResponse({
+          ok: true,
+          studentNumber,
+          mode: tempPin ? 'custom_temp' : 'initial_default',
+        });
+      } catch (err) {
+        return mapDbError(err);
+      }
+    }
+
+    // Teacher resets ALL students' PINs back to initial passcode
+    if (pathname === '/api/teacher/students/reset-all-pins' && request.method === 'POST') {
+      const isTeacher = await getTeacherAuth(request, env);
+      if (!isTeacher) {
+        return jsonResponse({ error: '교사 권한이 필요합니다.' }, 401);
+      }
+      if (!env.DB) {
+        return jsonResponse({ error: '데이터베이스(DB)가 연결되지 않았습니다.' }, 503);
+      }
+      try {
+        await env.DB.prepare(
+          "UPDATE student_auth SET pin_hash = '', must_change_pin = 1, updated_at = datetime('now')"
+        ).run();
+        return jsonResponse({ ok: true });
       } catch (err) {
         return mapDbError(err);
       }

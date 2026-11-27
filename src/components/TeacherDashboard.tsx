@@ -2,9 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Download,
+  KeyRound,
   Lock,
   LogOut,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import {
   FieldtripResponse,
   ResponseStatus,
   TeacherResponsesPayload,
+  TeacherStudentRow,
 } from '../types/app';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -45,17 +48,21 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'responses' | 'students' | 'by_date'>(
+  const [activeTab, setActiveTab] = useState<'responses' | 'students' | 'by_date' | 'pins'>(
     'responses'
   );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ResponseStatus>('all');
+  const [pinFilter, setPinFilter] = useState<'all' | 'configured' | 'needs_setup'>('all');
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({});
+  const [tempPinDrafts, setTempPinDrafts] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [pinBusyNumber, setPinBusyNumber] = useState<number | 'all' | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
   const [deleteTarget, setDeleteTarget] = useState<FieldtripResponse | null>(null);
+  const [resetAllModalOpen, setResetAllModalOpen] = useState(false);
   const [selectedDateFilter, setSelectedDateFilter] = useState<string | null>(null);
 
   const allSchoolDays = useMemo(() => getAllAvailableDates(), []);
@@ -81,6 +88,25 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       (s) => !q || s.name.includes(q) || String(s.number) === q
     );
   }, [data, search]);
+
+  const filteredPinStudents = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim();
+    return data.students.filter((s) => {
+      if (pinFilter === 'configured' && (s.mustChangePin || !s.hasCustomPin)) return false;
+      if (pinFilter === 'needs_setup' && !s.mustChangePin && s.hasCustomPin) return false;
+      if (!q) return true;
+      return s.name.includes(q) || String(s.number) === q;
+    });
+  }, [data, search, pinFilter]);
+
+  const pinStats = useMemo(() => {
+    const list = data?.students ?? [];
+    const configured = list.filter((s) => s.hasCustomPin && !s.mustChangePin).length;
+    const tempIssued = list.filter((s) => s.hasCustomPin && s.mustChangePin).length;
+    const initialOnly = list.length - configured - tempIssued;
+    return { configured, tempIssued, initialOnly };
+  }, [data]);
 
   const handleTeacherLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,6 +186,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         method: 'DELETE',
         credentials: 'same-origin',
       });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setActionMsg({ type: 'err', text: 'Worker/D1 서버 응답을 받지 못했습니다.' });
+        return;
+      }
       const json = (await resp.json()) as { error?: string };
       if (!resp.ok) {
         setActionMsg({ type: 'err', text: json.error || '삭제에 실패했습니다.' });
@@ -172,6 +203,100 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     } finally {
       setBusyId(null);
       setDeleteTarget(null);
+    }
+  };
+
+  const handleResetStudentPin = async (
+    student: TeacherStudentRow,
+    useTempPinInput: boolean
+  ) => {
+    const tempPin = useTempPinInput ? (tempPinDrafts[student.number] ?? '').trim() : '';
+    if (useTempPinInput && !/^\d{4,6}$/.test(tempPin)) {
+      setActionMsg({
+        type: 'err',
+        text: `${student.number}번 ${student.name} 학생의 임시 비밀번호는 숫자 4~6자리로 입력해 주세요.`,
+      });
+      return;
+    }
+
+    setPinBusyNumber(student.number);
+    setActionMsg(null);
+    try {
+      const resp = await fetch(`/api/teacher/students/${student.number}/reset-pin`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(useTempPinInput ? { tempPin } : {}),
+      });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setActionMsg({ type: 'err', text: 'Worker/D1 서버 응답을 받지 못했습니다.' });
+        return;
+      }
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        mode?: 'custom_temp' | 'initial_default';
+      };
+      if (!resp.ok || !json.ok) {
+        setActionMsg({
+          type: 'err',
+          text: json.error || '학생 비밀번호 초기화에 실패했습니다.',
+        });
+        return;
+      }
+
+      if (useTempPinInput) {
+        setTempPinDrafts((prev) => ({ ...prev, [student.number]: '' }));
+        setActionMsg({
+          type: 'ok',
+          text: `${student.number}번(${student.name}) 학생에게 임시 비밀번호(${tempPin})가 발급되었습니다. 학생 로그인 후 6자리 변경이 안내됩니다.`,
+        });
+      } else {
+        setActionMsg({
+          type: 'ok',
+          text: `${student.number}번(${student.name}) 학생의 비밀번호가 초기 상태로 리셋되었습니다. 로그인 후 새 6자리 설정이 안내됩니다.`,
+        });
+      }
+      await onRefresh();
+    } catch {
+      setActionMsg({ type: 'err', text: '비밀번호 초기화 요청 중 오류가 발생했습니다.' });
+    } finally {
+      setPinBusyNumber(null);
+    }
+  };
+
+  const executeResetAllPins = async () => {
+    setPinBusyNumber('all');
+    setActionMsg(null);
+    try {
+      const resp = await fetch('/api/teacher/students/reset-all-pins', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setActionMsg({ type: 'err', text: 'Worker/D1 서버 응답을 받지 못했습니다.' });
+        return;
+      }
+      const json = (await resp.json()) as { ok?: boolean; error?: string };
+      if (!resp.ok || !json.ok) {
+        setActionMsg({
+          type: 'err',
+          text: json.error || '전체 학생 비밀번호 초기화에 실패했습니다.',
+        });
+        return;
+      }
+      setActionMsg({
+        type: 'ok',
+        text: '전체 학생(1번~25번)의 비밀번호가 초기 상태로 리셋되었습니다.',
+      });
+      await onRefresh();
+    } catch {
+      setActionMsg({ type: 'err', text: '전체 초기화 중 오류가 발생했습니다.' });
+    } finally {
+      setPinBusyNumber(null);
+      setResetAllModalOpen(false);
     }
   };
 
@@ -344,6 +469,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                 }`}
               >
                 날짜별 현황
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('pins')}
+                className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === 'pins'
+                    ? 'bg-white text-[#111C1D] shadow-xs'
+                    : 'text-[#526061] hover:text-[#111C1D]'
+                }`}
+              >
+                비밀번호 관리
               </button>
             </div>
 
@@ -803,6 +939,183 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         </section>
       )}
 
+      {/* TAB 4: 학생 비밀번호 관리 */}
+      {activeTab === 'pins' && data && (
+        <section className="rounded-xl border border-[#DCE2DE] bg-white p-6 space-y-5">
+          <div className="flex flex-col gap-4 border-b border-[#ECEFEA] pb-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="text-base font-semibold text-[#111C1D]">
+                학급 학생(1번~25번) 비밀번호 관리
+              </h2>
+              <p className="mt-1 text-xs text-[#526061]">
+                학생이 6자리 비밀번호를 잊어버렸을 때 초기 상태로 리셋하거나, 임시 숫자 비밀번호(4~6자리)를
+                직접 발급할 수 있습니다. 초기화된 학생은 다음 로그인 시 6자리 새 비밀번호 설정 화면이 열립니다.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={pinBusyNumber === 'all'}
+              onClick={() => setResetAllModalOpen(true)}
+              className="inline-flex items-center gap-1.5 self-start whitespace-nowrap shrink-0 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              전체 학생 비밀번호 초기화
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-[#ECEFEA] bg-[#FAFBF9] p-4 sm:grid-cols-3">
+            <div>
+              <p className="text-xs text-[#6E7D7E]">6자리 개인 비번 설정 완료</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700">
+                {pinStats.configured}명
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-[#6E7D7E]">임시 비번 발급 (변경 대기)</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-amber-700">
+                {pinStats.tempIssued}명
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-[#6E7D7E]">초기 비번 상태 (미변경)</p>
+              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[#334243]">
+                {pinStats.initialOnly}명
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative min-w-[200px] flex-1 max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#7A898A]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="번호 또는 이름 검색..."
+                className="w-full rounded-lg border border-[#DCE2DE] bg-[#FAFBF9] py-2 pr-3 pl-9 text-xs text-[#111C1D] focus:border-[#132A2C] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 rounded-lg bg-[#F2F5F2] p-1">
+              {(
+                [
+                  ['all', '전체'],
+                  ['configured', '6자리 설정 완료'],
+                  ['needs_setup', '초기/임시 상태'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setPinFilter(k)}
+                  className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    pinFilter === k
+                      ? 'bg-white text-[#111C1D] shadow-xs'
+                      : 'text-[#526061] hover:text-[#111C1D]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#DCE2DE] text-[#526061]">
+                  <th className="py-2.5 pr-2 font-semibold">#</th>
+                  <th className="py-2.5 px-2 font-semibold">이름</th>
+                  <th className="py-2.5 px-2 font-semibold">비밀번호 상태</th>
+                  <th className="py-2.5 px-2 font-semibold">최근 변경 일시</th>
+                  <th className="py-2.5 pl-2 font-semibold">교사 관리 (초기화 / 임시 비번 발급)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ECEFEA]">
+                {filteredPinStudents.map((s) => {
+                  const isConfigured = s.hasCustomPin && !s.mustChangePin;
+                  const isTempIssued = s.hasCustomPin && s.mustChangePin;
+                  const isBusy = pinBusyNumber === s.number || pinBusyNumber === 'all';
+                  const draftVal = tempPinDrafts[s.number] ?? '';
+
+                  return (
+                    <tr key={s.number} className="hover:bg-[#FAFBF9]">
+                      <td className="py-3 pr-2 font-mono tabular-nums text-[#526061]">
+                        {s.number}
+                      </td>
+                      <td className="py-3 px-2 font-semibold text-[#111C1D] whitespace-nowrap">
+                        {s.name}
+                      </td>
+                      <td className="py-3 px-2 whitespace-nowrap">
+                        {isConfigured ? (
+                          <span className="font-semibold text-emerald-700">6자리 설정 완료</span>
+                        ) : isTempIssued ? (
+                          <span className="font-semibold text-amber-700">
+                            임시 비번 발급 (6자리 변경 대기)
+                          </span>
+                        ) : (
+                          <span className="text-[#6E7D7E]">초기 비밀번호 상태 (변경 전)</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-2 font-mono text-[11px] tabular-nums text-[#526061] whitespace-nowrap">
+                        {s.pinUpdatedAt ? s.pinUpdatedAt : '-'}
+                      </td>
+                      <td className="py-2.5 pl-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              value={draftVal}
+                              onChange={(e) =>
+                                setTempPinDrafts((prev) => ({
+                                  ...prev,
+                                  [s.number]: e.target.value.replace(/\D/g, '').slice(0, 6),
+                                }))
+                              }
+                              placeholder="임시 숫자 4~6자리"
+                              className="w-32 rounded-md border border-[#DCE2DE] bg-white px-2.5 py-1.5 font-mono text-xs text-[#111C1D] focus:border-[#132A2C] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy || draftVal.length < 4}
+                              onClick={() => handleResetStudentPin(s, true)}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md bg-[#132A2C] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#1E3D40] disabled:opacity-40"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              임시 지정
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleResetStudentPin(s, false)}
+                            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-[#DCE2DE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334243] hover:bg-[#F4F6F3] disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            초기값 리셋
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredPinStudents.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-[#6E7D7E]">
+                      조건에 해당하는 학생이 없습니다.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <ConfirmModal
         open={!!deleteTarget}
         title="학생 응답을 삭제할까요?"
@@ -816,6 +1129,17 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         loading={busyId === deleteTarget?.id}
         onConfirm={executeDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmModal
+        open={resetAllModalOpen}
+        title="전체 학생 비밀번호를 초기화할까요?"
+        description="1번~25번 모든 학생의 개인 6자리 비밀번호가 초기 상태로 돌아가며, 다음 로그인 시 6자리 새 비밀번호를 다시 설정하도록 안내됩니다. 기존 체험학습 신청 응답은 삭제되지 않습니다."
+        confirmLabel="전체 초기화"
+        variant="danger"
+        loading={pinBusyNumber === 'all'}
+        onConfirm={executeResetAllPins}
+        onCancel={() => setResetAllModalOpen(false)}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CalendarCheck,
   Check,
@@ -17,10 +17,13 @@ import {
   groupSelectedDatesIntoApplications,
 } from '../shared/academicCalendar';
 import { DOC_TYPE_LABELS } from '../lib/documentGenerator';
-import { AllowanceInfo, DocType, FieldtripResponse } from '../types/app';
+import { DocType, FieldtripResponse, StudentSessionInfo } from '../types/app';
+import { StudentAuthCard } from './StudentAuthCard';
 
 interface ScheduleSelectorProps {
-  onSubmitted: (saved: FieldtripResponse) => void;
+  studentSession: StudentSessionInfo | null;
+  onSessionUpdated: (student: StudentSessionInfo | null) => Promise<void>;
+  onSubmitted: (saved: FieldtripResponse, updatedStudent?: StudentSessionInfo) => void;
 }
 
 const MONTH_OPTIONS = [
@@ -31,17 +34,17 @@ const MONTH_OPTIONS = [
 
 const DOC_OPTIONS: DocType[] = ['application', 'pledge', 'report'];
 
-export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted }) => {
+export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({
+  studentSession,
+  onSessionUpdated,
+  onSubmitted,
+}) => {
   const [monthIdx, setMonthIdx] = useState(1);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [bridgeWeekends, setBridgeWeekends] = useState(false);
   const [copiedSchedule, setCopiedSchedule] = useState(false);
 
   const [aliasName, setAliasName] = useState('');
-  const [studentNumber, setStudentNumber] = useState<string>('');
-  const [allowance, setAllowance] = useState<AllowanceInfo | null>(null);
-  const [allowanceError, setAllowanceError] = useState<string | null>(null);
-
   const [destination, setDestination] = useState('');
   const [planSummary, setPlanSummary] = useState('');
   const [docsChecked, setDocsChecked] = useState<DocType[]>(['application', 'pledge']);
@@ -50,54 +53,9 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!studentNumber) {
-      setAllowance(null);
-      setAllowanceError(null);
-      return;
-    }
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const resp = await fetch(
-          `/api/allowance?studentNumber=${encodeURIComponent(studentNumber)}`,
-          { credentials: 'same-origin' }
-        );
-        const contentType = resp.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          if (!cancelled) {
-            setAllowance(null);
-            setAllowanceError('Worker/D1 API가 연결되지 않아 잔여 일수를 조회할 수 없습니다.');
-          }
-          return;
-        }
-        const data = (await resp.json()) as { error?: string } & Partial<AllowanceInfo>;
-        if (!resp.ok) {
-          if (!cancelled) {
-            setAllowance(null);
-            setAllowanceError(data.error || '잔여 일수 조회에 실패했습니다.');
-          }
-          return;
-        }
-        if (!cancelled) {
-          setAllowance(data as AllowanceInfo);
-          setAllowanceError(null);
-        }
-      } catch {
-        if (!cancelled) {
-          setAllowance(null);
-          setAllowanceError('서버 연결에 실패해 잔여 일수를 확인할 수 없습니다.');
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [studentNumber]);
-
-  const remainingDays = allowance ? allowance.remainingDays : MAX_EXPERIENTIAL_DAYS;
+  const remainingDays = studentSession
+    ? studentSession.remainingDays
+    : MAX_EXPERIENTIAL_DAYS;
 
   const calculatedPeriods = useMemo(
     () => groupSelectedDatesIntoApplications(selectedDates, bridgeWeekends),
@@ -106,7 +64,11 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
 
   const shareText = useMemo(() => {
     if (calculatedPeriods.length === 0) return '';
-    const who = aliasName.trim() ? aliasName.trim() : '별칭 미입력';
+    const who = aliasName.trim()
+      ? aliasName.trim()
+      : studentSession
+      ? `${studentSession.number}번`
+      : '별칭 미입력';
     const header = `[덕신고 3-1 (${who}) 현장체험학습 신청 일정]`;
     const lines = calculatedPeriods.map(
       (p) =>
@@ -116,7 +78,7 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
     );
     const totalLine = `총 ${calculatedPeriods.length}장 · 신청 일수 ${selectedDates.length}일`;
     return [header, ...lines, totalLine].join('\n');
-  }, [calculatedPeriods, selectedDates.length, aliasName]);
+  }, [calculatedPeriods, selectedDates.length, aliasName, studentSession]);
 
   const toggleDate = (dateStr: string) => {
     setErrorMsg(null);
@@ -130,7 +92,7 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
       }
       if (prev.length >= remainingDays) {
         setErrorMsg(
-          `신청 가능 일수(${remainingDays}일)를 초과하여 더 이상 선택할 수 없습니다.`
+          `신청 가능 잔여 일수(${remainingDays}일)를 초과하여 더 이상 선택할 수 없습니다.`
         );
         return prev;
       }
@@ -160,6 +122,14 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    if (!studentSession) {
+      setErrorMsg('먼저 상단에서 본인 학급 번호를 선택해 로그인해 주세요.');
+      return;
+    }
+    if (studentSession.mustChangePin) {
+      setErrorMsg('먼저 상단에서 본인의 6자리 숫자 비밀번호를 설정해 주세요.');
+      return;
+    }
     if (calculatedPeriods.length === 0) {
       setErrorMsg('달력에서 체험학습 희망일을 1일 이상 선택해 주세요.');
       return;
@@ -173,7 +143,6 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           aliasName: aliasName.trim(),
-          studentNumber: studentNumber ? Number(studentNumber) : null,
           selectedDates,
           bridgeWeekends,
           destination: destination.trim(),
@@ -193,6 +162,7 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
       const data = (await resp.json()) as {
         error?: string;
         response?: FieldtripResponse;
+        student?: StudentSessionInfo;
       };
       if (!resp.ok || !data.response) {
         setErrorMsg(data.error || '응답 저장에 실패했습니다. 다시 확인해 주세요.');
@@ -204,9 +174,9 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
       setDestination('');
       setPlanSummary('');
       setSuccessMsg(
-        `체험학습 일정 응답(${data.response.startDate} ~ ${data.response.endDate}, ${data.response.totalDays}일)이 D1 데이터베이스에 저장되었습니다.`
+        `체험학습 일정 응답(${data.response.startDate} ~ ${data.response.endDate}, ${data.response.totalDays}일)이 저장되었습니다.`
       );
-      onSubmitted(data.response);
+      onSubmitted(data.response, data.student);
     } catch {
       setErrorMsg(
         '네트워크 또는 서버 연결 오류로 저장에 실패했습니다. 데이터가 저장되지 않았습니다.'
@@ -237,19 +207,17 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
   return (
     <div className="space-y-6">
       <section className="rounded-xl border border-[#DCE2DE] bg-white p-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div>
-            <p className="text-xs font-medium text-[#526061]">
-              학교장 승인 기준 · 주말 및 겨울방학(12.25~) 제외
-            </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#111C1D]">
-              현장체험학습 신청 일정 선택
-            </h1>
-            <p className="mt-1.5 text-sm text-[#526061]">
-              달력에서 희망 날짜를 체크하면 신청서 작성 시작일과 종료일을 자동으로 계산하고,
-              결재 불가일이 끼어 있으면 2장 이상의 신청서로 자동 분할합니다.
-            </p>
-          </div>
+        <div>
+          <p className="text-xs font-medium text-[#526061]">
+            학교장 승인 기준 · 주말 및 겨울방학(12.25~) 제외
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#111C1D]">
+            현장체험학습 신청 일정 선택
+          </h1>
+          <p className="mt-1.5 text-sm text-[#526061]">
+            학급 번호로 로그인한 뒤 달력에서 희망 날짜를 체크하면 신청서 작성 시작일과 종료일을 자동으로
+            계산하고, 결재 불가일이 끼어 있으면 2장 이상의 신청서로 자동 분할합니다.
+          </p>
         </div>
 
         <div className="mt-6 grid grid-cols-2 gap-4 border-t border-[#ECEFEA] pt-5 md:grid-cols-4">
@@ -260,20 +228,22 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#6E7D7E]">선택 번호 누적 사용</p>
+            <p className="text-xs text-[#6E7D7E]">기존 누적 사용</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#111C1D]">
-              {allowance ? `${allowance.activeUsedDays}일` : '-'}
+              {studentSession ? `${studentSession.activeUsedDays}일` : '-'}
             </p>
-            {allowance && (
+            {studentSession && (
               <p className="mt-0.5 text-xs text-[#6E7D7E] tabular-nums">
-                기사용 {allowance.baseUsedDays}일 · 금회 {allowance.submittedDays}일
+                기사용 {studentSession.baseUsedDays}일 · 금회 {studentSession.submittedDays}일
               </p>
             )}
           </div>
           <div>
             <p className="text-xs text-[#6E7D7E]">신청 가능 잔여일</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#132A2C]">
-              {allowance ? `${allowance.remainingDays}일` : `최대 ${MAX_EXPERIENTIAL_DAYS}일`}
+              {studentSession
+                ? `${studentSession.remainingDays}일`
+                : `최대 ${MAX_EXPERIENTIAL_DAYS}일`}
             </p>
           </div>
           <div>
@@ -286,13 +256,10 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
             </p>
           </div>
         </div>
-
-        {allowanceError && (
-          <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-            {allowanceError}
-          </div>
-        )}
       </section>
+
+      {/* Student Number Selection + Login + 6-digit PIN Setup */}
+      <StudentAuthCard student={studentSession} onSessionUpdated={onSessionUpdated} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Interactive Calendar */}
@@ -571,7 +538,6 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
             )}
           </div>
 
-          {/* Student Response Form (Virtual Alias) */}
           <form
             onSubmit={handleSubmit}
             className="rounded-xl border border-[#DCE2DE] bg-white p-6 space-y-4"
@@ -582,44 +548,24 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
               </h2>
               <p className="mt-1 flex items-center gap-1.5 text-xs text-[#526061]">
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#132A2C]" />
-                실제 연락처·보호자 성명 대신 가상 별칭으로 입력합니다. 응답은 비공개로 교사에게만 전달됩니다.
+                실제 연락처·보호자 성명 대신 가상 별칭으로 입력합니다. 응답은 본인 번호와 교사에게만 보입니다.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#334243]">
-                  가상 별칭 (2~30자)
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={30}
-                  value={aliasName}
-                  onChange={(e) => setAliasName(e.target.value)}
-                  placeholder="예: 3학년1반_초록별"
-                  className="w-full rounded-lg border border-[#DCE2DE] bg-[#FAFBF9] px-3 py-2 text-sm text-[#111C1D] focus:border-[#132A2C] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#334243]">
-                  학급 번호 (선택 · 잔여일 확인용)
-                </label>
-                <select
-                  value={studentNumber}
-                  onChange={(e) => setStudentNumber(e.target.value)}
-                  className="w-full rounded-lg border border-[#DCE2DE] bg-[#FAFBF9] px-3 py-2 text-sm text-[#111C1D] focus:border-[#132A2C] focus:bg-white focus:outline-none"
-                >
-                  <option value="">번호 미지정 (실습용)</option>
-                  {Array.from({ length: 25 }, (_, i) => i + 1).map((num) => (
-                    <option key={num} value={String(num)}>
-                      {num}번
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#334243]">
+                가상 별칭 (2~30자)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={30}
+                value={aliasName}
+                onChange={(e) => setAliasName(e.target.value)}
+                placeholder="예: 초록별_1번"
+                className="w-full rounded-lg border border-[#DCE2DE] bg-[#FAFBF9] px-3 py-2 text-sm text-[#111C1D] focus:border-[#132A2C] focus:bg-white focus:outline-none"
+              />
             </div>
 
             <div>
@@ -697,10 +643,19 @@ export const ScheduleSelector: React.FC<ScheduleSelectorProps> = ({ onSubmitted 
 
             <button
               type="submit"
-              disabled={submitting || calculatedPeriods.length === 0}
+              disabled={
+                submitting ||
+                calculatedPeriods.length === 0 ||
+                !studentSession ||
+                studentSession.mustChangePin
+              }
               className="w-full whitespace-nowrap rounded-lg bg-[#132A2C] py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1E3D40] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {submitting
+              {!studentSession
+                ? '상단에서 학급 번호 로그인 후 제출 가능'
+                : studentSession.mustChangePin
+                ? '상단에서 6자리 비밀번호 설정 후 제출 가능'
+                : submitting
                 ? '데이터베이스 저장 중...'
                 : '선택한 일정으로 체험학습 응답 저장하기'}
             </button>

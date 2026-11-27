@@ -13,7 +13,7 @@ import { MyApplications } from './components/MyApplications';
 import { ScheduleSelector } from './components/ScheduleSelector';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import { TemplatesView } from './components/TemplatesView';
-import { FieldtripResponse, TeacherResponsesPayload } from './types/app';
+import { FieldtripResponse, StudentSessionInfo, TeacherResponsesPayload } from './types/app';
 
 type NavView = 'schedule' | 'applications' | 'templates' | 'teacher';
 
@@ -29,6 +29,9 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
 
+  // Logged-in student session (selected student number + 6-digit PIN status)
+  const [studentSession, setStudentSession] = useState<StudentSessionInfo | null>(null);
+
   // Student's own session responses (loaded from /api/responses/mine via HttpOnly cookie)
   const [myResponses, setMyResponses] = useState<FieldtripResponse[]>([]);
   const [myLoading, setMyLoading] = useState(false);
@@ -39,6 +42,21 @@ export default function App() {
   const [teacherData, setTeacherData] = useState<TeacherResponsesPayload | null>(null);
   const [teacherLoading, setTeacherLoading] = useState(false);
   const [teacherError, setTeacherError] = useState<string | null>(null);
+
+  const fetchStudentSession = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/student/session', { credentials: 'same-origin' });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('application/json')) return;
+      const json = (await resp.json()) as {
+        authenticated?: boolean;
+        student?: StudentSessionInfo | null;
+      };
+      setStudentSession(json.authenticated && json.student ? json.student : null);
+    } catch {
+      // ignore initial check failure
+    }
+  }, []);
 
   const fetchMyResponses = useCallback(async () => {
     setMyLoading(true);
@@ -113,9 +131,18 @@ export default function App() {
   }, [fetchTeacherResponses]);
 
   useEffect(() => {
+    fetchStudentSession();
     fetchMyResponses();
     checkTeacherSession();
-  }, [fetchMyResponses, checkTeacherSession]);
+  }, [fetchStudentSession, fetchMyResponses, checkTeacherSession]);
+
+  const handleStudentSessionUpdated = useCallback(
+    async (student: StudentSessionInfo | null) => {
+      setStudentSession(student);
+      await fetchMyResponses();
+    },
+    [fetchMyResponses]
+  );
 
   const handleTeacherLogout = async () => {
     try {
@@ -224,7 +251,9 @@ export default function App() {
         <p className="text-[11px] leading-relaxed text-[#8CA3A1]">
           {teacherAuthenticated
             ? '교사 관리 세션이 연결되어 있습니다.'
-            : '가상 별칭으로 일정을 제출하고, 교사 관리에서 응답을 확인할 수 있습니다.'}
+            : studentSession
+            ? `3학년 1반 ${studentSession.number}번 로그인 중 (잔여 ${studentSession.remainingDays}일)`
+            : '학급 번호를 선택해 로그인한 뒤 일정을 제출하고, 교사 관리에서 응답을 확인할 수 있습니다.'}
         </p>
       </div>
     </div>
@@ -299,7 +328,12 @@ export default function App() {
         <main className="mx-auto w-full max-w-[1220px] flex-1 p-5 lg:p-8">
           {activeView === 'schedule' && (
             <ScheduleSelector
-              onSubmitted={async () => {
+              studentSession={studentSession}
+              onSessionUpdated={handleStudentSessionUpdated}
+              onSubmitted={async (_saved, updatedStudent) => {
+                if (updatedStudent) {
+                  setStudentSession(updatedStudent);
+                }
                 await fetchMyResponses();
                 setActiveView('applications');
               }}
@@ -308,11 +342,16 @@ export default function App() {
 
           {activeView === 'applications' && (
             <MyApplications
+              studentSession={studentSession}
               responses={myResponses}
               loading={myLoading}
               error={myError}
               onGoToSelector={() => setActiveView('schedule')}
-              onRefresh={fetchMyResponses}
+              onRefresh={async () => {
+                await fetchStudentSession();
+                await fetchMyResponses();
+              }}
+              onStudentUpdated={(updated) => setStudentSession(updated)}
             />
           )}
 

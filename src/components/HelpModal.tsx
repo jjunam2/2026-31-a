@@ -35,7 +35,17 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
 
         <div className="mt-5 space-y-5 text-sm leading-relaxed text-[#334243]">
           <section className="space-y-1.5">
-            <h3 className="font-semibold text-[#111C1D]">01. 연간 19일 한도 및 결재 불가 일정</h3>
+            <h3 className="font-semibold text-[#111C1D]">01. 학급 번호 선택 로그인 및 6자리 비밀번호 설정</h3>
+            <p>
+              <strong>일정 선택하기</strong> 화면에서 본인 학급 번호(1번~25번)를 선택하고 담임선생님이 안내한 초기
+              비밀번호로 로그인합니다. 처음 로그인한 직후에는 본인만 알 수 있는{' '}
+              <strong>숫자 6자리 비밀번호</strong>를 설정해야 신청 일정을 저장할 수 있으며, 비밀번호를 잊어버린 경우
+              담임선생님께 초기화를 요청하세요.
+            </p>
+          </section>
+
+          <section className="space-y-1.5">
+            <h3 className="font-semibold text-[#111C1D]">02. 연간 19일 한도 및 결재 불가 일정</h3>
             <p>
               1년 총 신청 가능 일수는 <strong>19일</strong>이며, 기존에 사용한 일수를 제외한 잔여 일수만큼만
               신청할 수 있습니다. 주말은 자동 제외되며, 아래 교장선생님 결재 불가 일정과 12월 25일 이후 방학 기간은
@@ -54,21 +64,12 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
           </section>
 
           <section className="space-y-1.5">
-            <h3 className="font-semibold text-[#111C1D]">02. 2장 이상 신청서 자동 분할 및 일정 공유</h3>
+            <h3 className="font-semibold text-[#111C1D]">03. 2장 이상 신청서 자동 분할 및 일정 공유</h3>
             <p>
               희망 날짜 사이에 결재 불가일(예: 12월 18일 수시 최종 발표)이나 미선택 평일이 끼어 있으면, 시스템이
               자동으로 <strong>1번 신청서, 2번 신청서</strong>로 나누어 각각의{' '}
               <strong>작성 시작일과 종료일</strong>을 계산해 줍니다. &ldquo;일정 공유 복사&rdquo; 버튼으로
               전체 일정을 복사할 수 있습니다.
-            </p>
-          </section>
-
-          <section className="space-y-1.5">
-            <h3 className="font-semibold text-[#111C1D]">03. 가상 별칭 입력 및 비공개 응답 보호</h3>
-            <p>
-              실습 단계에서는 실제 연락처나 보호자 성명 등 개인정보 대신 <strong>가상 별칭</strong>으로 응답을
-              제출합니다. 제출한 응답은 본인의 브라우저와 로그인한 담임교사에게만 보이며, 다른 학생에게는
-              공개되지 않습니다.
             </p>
           </section>
         </div>

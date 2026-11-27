@@ -13,25 +13,29 @@ import {
   formatKoreanDate,
 } from '../shared/academicCalendar';
 import { DOC_TYPE_LABELS, downloadPrefilledWordDoc } from '../lib/documentGenerator';
-import { DocType, FieldtripResponse } from '../types/app';
+import { DocType, FieldtripResponse, StudentSessionInfo } from '../types/app';
 import { ConfirmModal } from './ConfirmModal';
 
 interface MyApplicationsProps {
+  studentSession: StudentSessionInfo | null;
   responses: FieldtripResponse[];
   loading: boolean;
   error: string | null;
   onGoToSelector: () => void;
   onRefresh: () => Promise<void>;
+  onStudentUpdated?: (student: StudentSessionInfo | null) => void;
 }
 
 const DOC_TYPES: DocType[] = ['application', 'pledge', 'report'];
 
 export const MyApplications: React.FC<MyApplicationsProps> = ({
+  studentSession,
   responses,
   loading,
   error,
   onGoToSelector,
   onRefresh,
+  onStudentUpdated,
 }) => {
   const [deleteTarget, setDeleteTarget] = useState<FieldtripResponse | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -73,10 +77,16 @@ export const MyApplications: React.FC<MyApplicationsProps> = ({
         });
         return;
       }
-      const data = (await resp.json()) as { error?: string };
+      const data = (await resp.json()) as {
+        error?: string;
+        student?: StudentSessionInfo | null;
+      };
       if (!resp.ok) {
         setActionMsg({ type: 'err', text: data.error || '삭제에 실패했습니다.' });
         return;
+      }
+      if (data.student && onStudentUpdated) {
+        onStudentUpdated(data.student);
       }
       setActionMsg({ type: 'ok', text: '제출한 응답이 취소되었습니다.' });
       await onRefresh();
@@ -104,7 +114,9 @@ export const MyApplications: React.FC<MyApplicationsProps> = ({
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <p className="text-xs font-medium text-[#526061]">
-              현재 브라우저 세션에서 제출한 내 응답만 표시됩니다 (다른 학생 비공개 응답 차단)
+              {studentSession
+                ? `3학년 1반 ${studentSession.number}번 본인 세션에서 제출한 응답만 표시됩니다 (다른 학생 비공개 응답 차단)`
+                : '학급 번호로 로그인한 본인 세션의 응답만 표시됩니다 (다른 학생 비공개 응답 차단)'}
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#111C1D]">
               나의 신청 내역 및 3종 서류 준비
@@ -155,11 +167,29 @@ export const MyApplications: React.FC<MyApplicationsProps> = ({
         </div>
       )}
 
-      {!error && responses.length === 0 ? (
+      {!error && !studentSession ? (
         <div className="rounded-xl border border-[#DCE2DE] bg-white p-10 text-center">
           <FileText className="mx-auto h-8 w-8 text-[#7A898A]" />
           <h2 className="mt-3 text-base font-semibold text-[#111C1D]">
-            이 브라우저에서 제출한 신청 응답이 아직 없습니다
+            먼저 학급 번호로 로그인해 주세요
+          </h2>
+          <p className="mt-1 text-sm text-[#526061]">
+            일정 선택하기 화면에서 본인 학급 번호(1번~25번)를 선택하고 로그인하면 내가 제출한 신청 내역과
+            잔여 일수를 확인할 수 있습니다.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToSelector}
+            className="mt-5 whitespace-nowrap rounded-lg bg-[#132A2C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1E3D40]"
+          >
+            번호 선택 및 로그인하기
+          </button>
+        </div>
+      ) : !error && responses.length === 0 ? (
+        <div className="rounded-xl border border-[#DCE2DE] bg-white p-10 text-center">
+          <FileText className="mx-auto h-8 w-8 text-[#7A898A]" />
+          <h2 className="mt-3 text-base font-semibold text-[#111C1D]">
+            {studentSession?.number}번으로 제출한 신청 응답이 아직 없습니다
           </h2>
           <p className="mt-1 text-sm text-[#526061]">
             일정 선택하기 화면에서 희망 날짜와 가상 별칭을 입력해 응답을 저장해 주세요.
