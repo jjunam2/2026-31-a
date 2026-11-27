@@ -11,7 +11,7 @@ export const StudentAuthCard: React.FC<StudentAuthCardProps> = ({
   student,
   onSessionUpdated,
 }) => {
-  const [selectedNumber, setSelectedNumber] = useState('');
+  const [selectedNumber, setSelectedNumber] = useState('1');
   const [password, setPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);

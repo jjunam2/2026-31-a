@@ -67,6 +67,59 @@ const STUDENT_COOKIE = 'student_session';
 const ALLOWED_DOCS = new Set(['application', 'pledge', 'report']);
 const WEAK_PINS = new Set(['000000', '111111', '222222', '333333', '444444', '555555', '666666', '777777', '888888', '999999', '123456', '654321', '112800']);
 
+const DEFAULT_STUDENTS: readonly {
+  number: number;
+  name: string;
+  round1: number;
+  round2: number;
+  round3: number;
+  round4: number;
+  baseUsedDays: number;
+}[] = [
+  { number: 1, name: '금별', round1: 3, round2: 3, round3: 0, round4: 0, baseUsedDays: 6 },
+  { number: 2, name: '김서빈', round1: 4, round2: 2, round3: 3, round4: 0, baseUsedDays: 9 },
+  { number: 3, name: '박정현', round1: 1, round2: 5, round3: 0, round4: 0, baseUsedDays: 6 },
+  { number: 4, name: '박지원', round1: 2, round2: 0, round3: 0, round4: 0, baseUsedDays: 2 },
+  { number: 5, name: '이영롱', round1: 1, round2: 0, round3: 0, round4: 0, baseUsedDays: 1 },
+  { number: 6, name: '이지윤', round1: 3, round2: 0, round3: 0, round4: 0, baseUsedDays: 3 },
+  { number: 7, name: '이효림', round1: 3, round2: 2, round3: 0, round4: 0, baseUsedDays: 5 },
+  { number: 8, name: '정주은', round1: 2, round2: 0, round3: 0, round4: 0, baseUsedDays: 2 },
+  { number: 9, name: '최지우', round1: 1, round2: 2, round3: 0, round4: 0, baseUsedDays: 3 },
+  { number: 10, name: '김민규', round1: 5, round2: 0, round3: 0, round4: 0, baseUsedDays: 5 },
+  { number: 11, name: '김승연', round1: 5, round2: 0, round3: 0, round4: 0, baseUsedDays: 5 },
+  { number: 12, name: '김준환', round1: 3, round2: 3, round3: 0, round4: 0, baseUsedDays: 6 },
+  { number: 13, name: '김지웅', round1: 10, round2: 3, round3: 0, round4: 0, baseUsedDays: 13 },
+  { number: 14, name: '김태환', round1: 3, round2: 1, round3: 0, round4: 0, baseUsedDays: 4 },
+  { number: 15, name: '서지후', round1: 0, round2: 0, round3: 0, round4: 0, baseUsedDays: 0 },
+  { number: 16, name: '신재훈', round1: 3, round2: 2, round3: 0, round4: 0, baseUsedDays: 5 },
+  { number: 17, name: '신제윤', round1: 3, round2: 3, round3: 0, round4: 0, baseUsedDays: 6 },
+  { number: 18, name: '신희찬', round1: 0, round2: 0, round3: 0, round4: 0, baseUsedDays: 0 },
+  { number: 19, name: '안주영', round1: 3, round2: 2, round3: 0, round4: 0, baseUsedDays: 5 },
+  { number: 20, name: '이동현', round1: 1, round2: 1, round3: 2, round4: 0, baseUsedDays: 4 },
+  { number: 21, name: '이성권', round1: 4, round2: 3, round3: 0, round4: 0, baseUsedDays: 7 },
+  { number: 22, name: '이재이', round1: 0, round2: 0, round3: 0, round4: 0, baseUsedDays: 0 },
+  { number: 23, name: '임준모', round1: 1, round2: 5, round3: 0, round4: 0, baseUsedDays: 6 },
+  { number: 24, name: '장주원', round1: 3, round2: 0, round3: 0, round4: 0, baseUsedDays: 3 },
+  { number: 25, name: '정규연', round1: 5, round2: 0, round3: 0, round4: 0, baseUsedDays: 5 },
+];
+
+async function ensureBaseStudents(db: D1Database): Promise<void> {
+  const countRes = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM students WHERE student_number BETWEEN 1 AND 25')
+    .first<{ cnt: number }>();
+  if ((countRes?.cnt ?? 0) >= DEFAULT_STUDENTS.length) {
+    return;
+  }
+  const stmt = db.prepare(
+    'INSERT OR IGNORE INTO students (student_number, student_name, round1_days, round2_days, round3_days, round4_days, base_used_days) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  await db.batch(
+    DEFAULT_STUDENTS.map((s) =>
+      stmt.bind(s.number, s.name, s.round1, s.round2, s.round3, s.round4, s.baseUsedDays)
+    )
+  );
+}
+
 function jsonResponse(
   data: unknown,
   status = 200,
@@ -281,11 +334,23 @@ async function getStudentSession(
 }
 
 async function buildStudentSessionInfo(db: D1Database, studentNumber: number) {
+  await ensureBaseStudents(db);
   const student = await db
     .prepare('SELECT * FROM students WHERE student_number = ?')
     .bind(studentNumber)
     .first<StudentRow>();
-  if (!student) return null;
+  const fallback = DEFAULT_STUDENTS.find((s) => s.number === studentNumber);
+  if (!student && !fallback) return null;
+
+  const resolved = student ?? {
+    student_number: fallback!.number,
+    student_name: fallback!.name,
+    round1_days: fallback!.round1,
+    round2_days: fallback!.round2,
+    round3_days: fallback!.round3,
+    round4_days: fallback!.round4,
+    base_used_days: fallback!.baseUsedDays,
+  };
 
   const authRow = await db
     .prepare('SELECT * FROM student_auth WHERE student_number = ?')
@@ -300,18 +365,18 @@ async function buildStudentSessionInfo(db: D1Database, studentNumber: number) {
     .first<{ sum_days: number }>();
 
   const submittedDays = sumRes?.sum_days || 0;
-  const activeUsedDays = student.base_used_days + submittedDays;
+  const activeUsedDays = resolved.base_used_days + submittedDays;
   const remainingDays = Math.max(0, MAX_EXPERIENTIAL_DAYS - activeUsedDays);
   const mustChangePin = authRow ? authRow.must_change_pin === 1 : true;
 
   return {
-    number: student.student_number,
-    name: student.student_name,
-    round1: student.round1_days,
-    round2: student.round2_days,
-    round3: student.round3_days,
-    round4: student.round4_days,
-    baseUsedDays: student.base_used_days,
+    number: resolved.student_number,
+    name: resolved.student_name,
+    round1: resolved.round1_days,
+    round2: resolved.round2_days,
+    round3: resolved.round3_days,
+    round4: resolved.round4_days,
+    baseUsedDays: resolved.base_used_days,
     submittedDays,
     activeUsedDays,
     remainingDays,
@@ -429,6 +494,7 @@ export default {
       }
 
       try {
+        await ensureBaseStudents(env.DB);
         const student = await env.DB.prepare(
           'SELECT student_number FROM students WHERE student_number = ?'
         )
@@ -437,7 +503,7 @@ export default {
 
         if (!student) {
           return jsonResponse(
-            { error: '학생 기초 명단을 찾을 수 없습니다. setup.sql을 확인해 주세요.' },
+            { error: '1번부터 25번 사이의 학급 번호를 선택해 주세요.' },
             404
           );
         }
@@ -823,6 +889,7 @@ export default {
       }
 
       try {
+        await ensureBaseStudents(env.DB);
         const [studentsRes, authRes, responsesRes] = await Promise.all([
           env.DB.prepare('SELECT * FROM students ORDER BY student_number ASC').all<StudentRow>(),
           env.DB.prepare('SELECT * FROM student_auth').all<StudentAuthRow>(),
