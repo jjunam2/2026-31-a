@@ -1,0 +1,16 @@
+name = "duckshin-31-fieldtrip"
+compatibility_date = "2026-11-01"
+pages_build_output_dir = "dist"
+
+# Cloudflare D1 Database Binding
+# 생성 명령: npx wrangler d1 create duckshin_fieldtrip_db
+[[d1_databases]]
+binding = "DB"
+database_name = "duckshin_fieldtrip_db"
+database_id = "YOUR_D1_DATABASE_ID"
+
+# Cloudflare R2 Bucket Binding (첨부파일 저장용)
+# 생성 명령: npx wrangler r2 bucket create duckshin-fieldtrip-files
+[[r2_buckets]]
+binding = "FILES_BUCKET"
+bucket_name = "duckshin-fieldtrip-files"

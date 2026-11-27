@@ -1,0 +1,6 @@
+{
+  "name": "체험학습 길잡이 - 덕신고등학교 3학년 1반",
+  "description": "덕신고등학교 3학년 1반 현장체험학습 신청 일정 계산, 3종 서류 제출(Google Drive 연동), 암호화 개인정보 보호 및 교사 현황 관리 웹앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
